@@ -1,0 +1,76 @@
+{
+  "name": "transloco-helper",
+  "displayName": "Transloco Helper",
+  "description": "Angular Transloco integration featuring translation preview, navigation and sanitization",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/olley/vscode-transloco-helper"
+  },
+  "engines": {
+    "vscode": "^1.146.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "transloco",
+    "angular",
+    "i18n"
+  ],
+  "activationEvents": [
+    "onLanguage:html",
+    "onLanguage:angular",
+    "onLanguage:typescript",
+    "onLanguage:json"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "translocoHelper.goToEntry",
+        "title": "Transloco Helper: Go to Translation Entry",
+        "category": "Transloco Helper"
+      },
+      {
+        "command": "translocoHelper.createMissingEntries",
+        "title": "Transloco Helper: Create Missing Entries",
+        "category": "Transloco Helper"
+      },
+      {
+        "command": "translocoHelper.removeUnusedEntries",
+        "title": "Transloco Helper: Remove Unused Entries",
+        "category": "Transloco Helper"
+      }
+    ],
+    "configuration": {
+      "title": "Transloco Helper",
+      "properties": {
+        "translocoHelper.assetPath": {
+          "type": "string",
+          "default": "src/assets/i18n",
+          "description": "Folder (relative to the workspace root) that contains one JSON file per language. The filename without extension is used as the language code."
+        },
+        "translocoHelper.defaultLanguage": {
+          "type": "string",
+          "default": "en",
+          "description": "Default language used for the inline translation preview and as baseline for sanitization."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/vscode": "^1.146.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "^5.3.3"
+  }
+}
