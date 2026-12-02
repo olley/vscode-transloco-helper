@@ -8,9 +8,14 @@ interface CommentRange {
 export interface KeyUsage {
   /** Range of the key string literal (including quotes). */
   range: vscode.Range;
-  /** Resolved dot-notation key (prefix applied for the *transloco directive). */
+  /** Resolved dot-notation key (prefix applied for the *transloco directive).
+   *  For dynamic usages this is the literal prefix (e.g. "messages."). */
   key: string;
   kind: 'pipe' | 'directive' | 'service';
+  /** When set, the key is built dynamically (e.g. `t("messages." + variable)`).
+   *  The value is the literal prefix (including trailing dot) that must be
+   *  retained when pruning unused entries. */
+  dynamicPrefix?: string;
 }
 
 /**
@@ -32,7 +37,9 @@ export function findKeyUsages(document: vscode.TextDocument): KeyUsage[] {
     findTemplateUsages(document, text, 0, text, usages);
   } else if (
     languageId === 'typescript' ||
-    languageId === 'javascript'
+    languageId === 'typescriptreact' ||
+    languageId === 'javascript' ||
+    languageId === 'javascriptreact'
   ) {
     findServiceUsages(document, text, usages);
     findInlineTemplateUsages(document, text, usages);
@@ -51,13 +58,17 @@ function findTemplateUsages(
   usages: KeyUsage[],
 ): void {
   // 1) Pipe usage: 'key' | translate
-  const pipeRegex = /(['"])([^'"\n]+)\1\s*\|\s*translate\b/g;
+  const pipeRegex = /(['"])((?:[^'"\\\n]|\\.)+)\1((?:\s*\+[^|]*)?)\s*\|\s*translate\b/g;
   let match: RegExpExecArray | null;
   while ((match = pipeRegex.exec(segment)) !== null) {
     const start = baseOffset + match.index;
     const end = start + match[0].length;
     const key = match[2];
-    addUsage(document, usages, start, end, key, 'pipe');
+    if (match[3]) {
+      addUsage(document, usages, start, end, key, 'pipe', key);
+    } else {
+      addUsage(document, usages, start, end, key, 'pipe');
+    }
   }
 
   // 2) Directive usage: *transloco="let t; prefix: 'pfx'" ... t('inner')
@@ -84,14 +95,18 @@ function findTemplateUsages(
     const searchEnd = findDirectiveContentEnd(segment, elementName, searchStart);
     const content = segment.slice(searchStart, searchEnd);
 
-    const callRegex = new RegExp(`\\b${varName}\\(\\s*(['"])([^'"\\n]+)\\1`, 'g');
+    const callRegex = new RegExp(`\\b${varName}\\(\\s*(['"])((?:[^'"\\\n]|\\.)+)\\1(\\s*\\+)?`, 'g');
     let callMatch: RegExpExecArray | null;
     while ((callMatch = callRegex.exec(content)) !== null) {
       const absoluteStart = baseOffset + searchStart + callMatch.index;
       const absoluteEnd = absoluteStart + callMatch[0].length;
       const innerKey = callMatch[2];
       const key = prefix ? `${prefix}.${innerKey}` : innerKey;
-      addUsage(document, usages, absoluteStart, absoluteEnd, key, 'directive');
+      if (callMatch[3]) {
+        addUsage(document, usages, absoluteStart, absoluteEnd, key, 'directive', key);
+      } else {
+        addUsage(document, usages, absoluteStart, absoluteEnd, key, 'directive');
+      }
     }
   }
 }
@@ -146,13 +161,17 @@ function findServiceUsages(
   text: string,
   usages: KeyUsage[],
 ): void {
-  const serviceRegex = /(?:\.|\b)(?:translate|instant)\(\s*(['"])([^'"\n]+)\1/g;
+  const serviceRegex = /(?:\.|\b)(?:translate|instant)\(\s*(['"])((?:[^'"\\\n]|\\.)+)\1(\s*\+)?/g;
   let match: RegExpExecArray | null;
   while ((match = serviceRegex.exec(text)) !== null) {
     const start = match.index;
     const end = start + match[0].length;
     const key = match[2];
-    addUsage(document, usages, start, end, key, 'service');
+    if (match[3]) {
+      addUsage(document, usages, start, end, key, 'service', key);
+    } else {
+      addUsage(document, usages, start, end, key, 'service');
+    }
   }
 }
 
@@ -164,11 +183,13 @@ function addUsage(
   end: number,
   key: string,
   kind: KeyUsage['kind'],
+  dynamicPrefix?: string,
 ): void {
   usages.push({
     range: new vscode.Range(document.positionAt(start), document.positionAt(end)),
     key,
     kind,
+    ...(dynamicPrefix !== undefined ? { dynamicPrefix } : {}),
   });
 }
 

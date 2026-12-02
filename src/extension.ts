@@ -8,7 +8,9 @@ const SUPPORTED_LANGUAGE_IDS = new Set([
   'html',
   'angular',
   'typescript',
+  'typescriptreact',
   'javascript',
+  'javascriptreact',
 ]);
 const SUPPORTED_LANGUAGE_SELECTOR: vscode.DocumentSelector = [
   ...SUPPORTED_LANGUAGE_IDS,
@@ -78,8 +80,9 @@ function selectUsage(
   usages: KeyUsage[],
   args?: MenuArgs,
 ): KeyUsage | undefined {
+  const staticUsages = usages.filter((u) => !u.dynamicPrefix);
   if (args) {
-    const usage = usages.find(
+    const usage = staticUsages.find(
       (candidate) =>
         candidate.key === args.key &&
         candidate.range.start.line === args.line &&
@@ -87,9 +90,9 @@ function selectUsage(
     );
     if (usage) return usage;
   }
-  const atCursor = usages.find((u) => u.range.contains(editor.selection.active));
+  const atCursor = staticUsages.find((u) => u.range.contains(editor.selection.active));
   if (atCursor) return atCursor;
-  if (usages.length === 1) return usages[0];
+  if (staticUsages.length === 1) return staticUsages[0];
   return undefined;
 }
 
@@ -211,7 +214,13 @@ async function createEntry(args?: MenuArgs): Promise<void> {
 }
 
 /** Cache for the workspace-wide used-key scan. */
-let usedKeysCache: { keys: Set<string>; promise: Promise<Set<string>> | undefined } | undefined;
+interface UsedKeys {
+  keys: Set<string>;
+  /** Literal prefixes from dynamic usages (e.g. "messages."). */
+  prefixes: string[];
+}
+
+let usedKeysCache: { keys: UsedKeys; promise: Promise<UsedKeys> | undefined } | undefined;
 let usedKeysGeneration = 0;
 
 function invalidateUsedKeysCache(): void {
@@ -220,16 +229,18 @@ function invalidateUsedKeysCache(): void {
 }
 
 /**
- * Collect every Transloco key used anywhere in the workspace.
+ * Collect every Transloco key used anywhere in the workspace, plus the literal
+ * prefixes from dynamic usages (e.g. `t("messages." + variable)`).
  * Results are cached and invalidated on source-file changes.
  */
-async function collectUsedKeys(): Promise<Set<string>> {
+async function collectUsedKeys(): Promise<UsedKeys> {
   if (usedKeysCache?.promise) return usedKeysCache.promise;
   if (usedKeysCache) return usedKeysCache.keys;
 
   const generation = usedKeysGeneration;
-  const promise = (async (): Promise<Set<string>> => {
-    const used = new Set<string>();
+  const promise = (async (): Promise<UsedKeys> => {
+    const keys = new Set<string>();
+    const prefixes = new Set<string>();
     const files = await vscode.workspace.findFiles(
       '**/*.{html,angular,ts,tsx,js,jsx,mjs,cjs}',
       '{**/node_modules/**,**/dist/**,**/out/**,**/.angular/**,**/.next/**,**/.turbo/**,**/build/**,**/coverage/**}',
@@ -242,7 +253,11 @@ async function collectUsedKeys(): Promise<Set<string>> {
           try {
             const doc = await vscode.workspace.openTextDocument(uri);
             for (const usage of findKeyUsages(doc)) {
-              used.add(usage.key);
+              if (usage.dynamicPrefix) {
+                prefixes.add(usage.dynamicPrefix);
+              } else {
+                keys.add(usage.key);
+              }
             }
           } catch (error) {
             const detail = error instanceof Error ? error.message : String(error);
@@ -253,17 +268,31 @@ async function collectUsedKeys(): Promise<Set<string>> {
     }
 
     if (generation !== usedKeysGeneration) return collectUsedKeys();
-    usedKeysCache = { keys: used, promise: undefined };
-    return used;
+    const result: UsedKeys = { keys, prefixes: [...prefixes] };
+    usedKeysCache = { keys: result, promise: undefined };
+    return result;
   })();
 
-  usedKeysCache = { keys: new Set(), promise };
+  usedKeysCache = { keys: { keys: new Set(), prefixes: [] }, promise };
   try {
     return await promise;
   } catch (err) {
     if (generation === usedKeysGeneration) usedKeysCache = undefined;
     throw err;
   }
+}
+
+/**
+ * True when a leaf key is considered used: it matches a static usage or falls
+ * under a dynamic prefix (e.g. "messages.foo" under "messages.").
+ */
+function isUsedKey(key: string, used: UsedKeys): boolean {
+  if (used.keys.has(key)) return true;
+  for (const prefix of used.prefixes) {
+    const base = prefix.endsWith('.') ? prefix.slice(0, -1) : prefix;
+    if (key === base || key.startsWith(prefix)) return true;
+  }
+  return false;
 }
 
 /**
@@ -281,7 +310,7 @@ async function removeUnusedEntries(): Promise<void> {
     return;
   }
 
-  let usedKeys: Set<string>;
+  let usedKeys: UsedKeys;
   try {
     usedKeys = await collectUsedKeys();
   } catch (error) {
@@ -298,8 +327,8 @@ async function removeUnusedEntries(): Promise<void> {
     const leafPaths = store.getLeafPaths(language);
     const unused =
       language === defaultLanguage
-        ? leafPaths.filter((key) => !usedKeys.has(key))
-        : leafPaths.filter((key) => store.resolve(defaultLanguage, key) === undefined);
+        ? leafPaths.filter((key) => !isUsedKey(key, usedKeys))
+        : leafPaths.filter((key) => store.resolve(defaultLanguage, key) === undefined && !isUsedKey(key, usedKeys));
     if (unused.length > 0) plan.push({ language, keys: unused });
   }
 
@@ -394,13 +423,13 @@ async function showLanguageFileHints(document: vscode.TextDocument): Promise<voi
   let missing: string[] = [];
   let unused: string[] = [];
 
+  const usedKeys = await collectUsedKeys();
   if (info.language !== defaultLanguage) {
     missing = store.getMissingKeys(info.language, defaultLanguage);
-    unused = leafPaths.filter((key) => store.resolve(defaultLanguage, key) === undefined);
+    unused = leafPaths.filter((key) => store.resolve(defaultLanguage, key) === undefined && !isUsedKey(key, usedKeys));
   } else {
     // Default language: unused = never referenced in the workspace.
-    const usedKeys = await collectUsedKeys();
-    unused = leafPaths.filter((key) => !usedKeys.has(key));
+    unused = leafPaths.filter((key) => !isUsedKey(key, usedKeys));
   }
 
   if (missing.length === 0 && unused.length === 0) return;
@@ -474,6 +503,7 @@ class TranslocoCodeLensProvider implements vscode.CodeLensProvider {
     const lenses: vscode.CodeLens[] = [];
 
     for (const usage of usages) {
+      if (usage.dynamicPrefix) continue;
       const translation = store.resolve(defaultLanguage, usage.key);
       if (translation !== undefined) {
         lenses.push(
@@ -519,7 +549,7 @@ class TranslocoDefinitionProvider implements vscode.DefinitionProvider {
     if (!SUPPORTED_LANGUAGE_IDS.has(document.languageId)) return undefined;
 
     const usages = findKeyUsages(document);
-    const usage = usages.find((u) => u.range.contains(position));
+    const usage = usages.find((u) => !u.dynamicPrefix && u.range.contains(position));
     if (!usage) return undefined;
 
     const { defaultLanguage } = getConfig();

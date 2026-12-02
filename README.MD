@@ -78,7 +78,7 @@ Build the extension and install the generated `.vsix`:
 ```bash
 npm install
 npm run package
-code --install-extension transloco-helper-0.2.0.vsix
+code --install-extension transloco-helper-0.3.0.vsix
 ```
 
 ## Tests

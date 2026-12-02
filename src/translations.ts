@@ -132,15 +132,21 @@ export class TranslationStore {
     const filePath = path.join(dir, `${language}.json`);
 
     let data: Record<string, unknown> = {};
+    let fileExists = false;
     try {
       const text = fs.readFileSync(filePath, 'utf8');
+      fileExists = true;
       const parsed = parseJsonWithPositions(text);
       if (parsed.data === null || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) {
         return undefined;
       }
       data = parsed.data as Record<string, unknown>;
     } catch {
-      // File doesn't exist or is unreadable — start from empty object
+      if (fileExists) {
+        // File exists but is unreadable/invalid — refuse to overwrite it.
+        return undefined;
+      }
+      // File does not exist yet — start from an empty object.
       data = {};
     }
 

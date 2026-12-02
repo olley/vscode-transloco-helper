@@ -97,6 +97,27 @@ suite('detector', () => {
     });
   });
 
+  suite('react-flavored language ids', () => {
+    test('finds service calls in typescriptreact', () => {
+      const usages = findKeyUsages(doc('typescriptreact', `this.translocoService.translate('some.key')`));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'some.key');
+    });
+
+    test('finds service calls in javascriptreact', () => {
+      const usages = findKeyUsages(doc('javascriptreact', `translate('some.key')`));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'some.key');
+    });
+
+    test('finds inline template usage in typescriptreact', () => {
+      const text = "@Component({ template: `<p>{{ 'a.b' | translate }}</p>` })";
+      const usages = findKeyUsages(doc('typescriptreact', text));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'a.b');
+    });
+  });
+
   suite('typescript service usage', () => {
     test('finds translate service call', () => {
       const usages = findKeyUsages(doc('typescript', `this.translocoService.translate('some.key')`));
@@ -139,5 +160,44 @@ suite('detector', () => {
     test('returns no usages for unsupported language', () => {
       assert.strictEqual(findKeyUsages(doc('json', `{ "a": "b" }`)).length, 0);
     });
+  });
+});
+
+suite('dynamic prefix usage', () => {
+  test('detects dynamic directive call with prefix', () => {
+    const text = `<ng-container *transloco="let t; prefix: 'pfx'">{{ t("messages." + someVariable) }}</ng-container>`;
+    const usages = findKeyUsages(doc('html', text));
+    assert.strictEqual(usages.length, 1);
+    assert.strictEqual(usages[0].key, 'pfx.messages.');
+    assert.strictEqual(usages[0].dynamicPrefix, 'pfx.messages.');
+    assert.strictEqual(usages[0].kind, 'directive');
+  });
+
+  test('detects dynamic pipe usage', () => {
+    const text = `{{ 'messages.' + someVariable | translate }}`;
+    const usages = findKeyUsages(doc('html', text));
+    assert.strictEqual(usages.length, 1);
+    assert.strictEqual(usages[0].key, 'messages.');
+    assert.strictEqual(usages[0].dynamicPrefix, 'messages.');
+    assert.strictEqual(usages[0].kind, 'pipe');
+  });
+
+  test('detects dynamic service call', () => {
+    const usages = findKeyUsages(doc('typescript', `this.translocoService.translate("messages." + someVariable)`));
+    assert.strictEqual(usages.length, 1);
+    assert.strictEqual(usages[0].key, 'messages.');
+    assert.strictEqual(usages[0].dynamicPrefix, 'messages.');
+    assert.strictEqual(usages[0].kind, 'service');
+  });
+
+  test('detects dynamic instant call', () => {
+    const usages = findKeyUsages(doc('typescript', `translate.instant('messages.' + someVariable)`));
+    assert.strictEqual(usages.length, 1);
+    assert.strictEqual(usages[0].dynamicPrefix, 'messages.');
+  });
+
+  test('static usage has no dynamicPrefix', () => {
+    const usages = findKeyUsages(doc('html', `{{ 'some.key' | translate }}`));
+    assert.strictEqual(usages[0].dynamicPrefix, undefined);
   });
 });
