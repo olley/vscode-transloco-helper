@@ -2,8 +2,13 @@
   "compilerOptions": {
     "module": "commonjs",
     "target": "ES2020",
-    "lib": ["ES2020"],
-    "types": ["node"],
+    "lib": [
+      "ES2020"
+    ],
+    "types": [
+      "node",
+      "mocha"
+    ],
     "outDir": "out",
     "rootDir": "src",
     "sourceMap": true,
@@ -13,6 +18,11 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src"],
-  "exclude": ["node_modules", "out"]
+  "include": [
+    "src"
+  ],
+  "exclude": [
+    "node_modules",
+    "out"
+  ]
 }

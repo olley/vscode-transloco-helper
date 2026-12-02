@@ -4,3 +4,4 @@ dist
 *.vsix
 .opencode
 *.log
+.vscode-test

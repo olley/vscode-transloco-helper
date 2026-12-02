@@ -1,0 +1,143 @@
+import * as assert from 'assert';
+import { findKeyUsages } from '../../detector';
+
+/** Minimal TextDocument-like fake implementing the methods detector.ts uses. */
+class FakeDocument {
+  languageId: string;
+  text: string;
+  constructor(languageId: string, text: string) {
+    this.languageId = languageId;
+    this.text = text;
+  }
+  getText(): string {
+    return this.text;
+  }
+  positionAt(offset: number): { line: number; character: number } {
+    const before = this.text.slice(0, offset);
+    const lines = before.split('\n');
+    return { line: lines.length - 1, character: lines[lines.length - 1].length };
+  }
+  offsetAt(position: { line: number; character: number }): number {
+    const lines = this.text.split('\n');
+    let offset = 0;
+    for (let i = 0; i < position.line; i++) offset += lines[i].length + 1;
+    return offset + position.character;
+  }
+}
+
+function doc(languageId: string, text: string): any {
+  return new FakeDocument(languageId, text);
+}
+
+suite('detector', () => {
+  suite('html pipe usage', () => {
+    test('finds a simple pipe usage', () => {
+      const usages = findKeyUsages(doc('html', `<p>{{ 'some.key' | translate }}</p>`));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'some.key');
+      assert.strictEqual(usages[0].kind, 'pipe');
+    });
+
+    test('finds multiple pipe usages', () => {
+      const usages = findKeyUsages(doc('html', `{{ 'a.b' | translate }} {{ 'c.d' | translate }}`));
+      assert.strictEqual(usages.length, 2);
+      assert.deepStrictEqual(usages.map((u) => u.key), ['a.b', 'c.d']);
+    });
+  });
+
+  suite('html directive usage', () => {
+    test('finds directive with prefix', () => {
+      const text = `<ng-container *transloco="let t; prefix: 'pfx'">{{ t('inner.key') }}</ng-container>`;
+      const usages = findKeyUsages(doc('html', text));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'pfx.inner.key');
+      assert.strictEqual(usages[0].kind, 'directive');
+    });
+
+    test('finds directive without prefix', () => {
+      const text = `<div *transloco="let t">{{ t('a.b') }}</div>`;
+      const usages = findKeyUsages(doc('html', text));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'a.b');
+    });
+
+    test('finds directive with nested elements', () => {
+      const text = `<div *transloco="let t"><span>{{ t('inner') }}</span></div>`;
+      const usages = findKeyUsages(doc('html', text));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'inner');
+    });
+  });
+
+  suite('comment exclusion', () => {
+    test('ignores usages inside html comments', () => {
+      const text = `<!-- {{ 'x.y' | translate }} -->`;
+      assert.strictEqual(findKeyUsages(doc('html', text)).length, 0);
+    });
+
+    test('ignores usages inside line comments (typescript)', () => {
+      const text = `// this.translate.instant('x.y')\nthis.translate.instant('real.key')`;
+      const usages = findKeyUsages(doc('typescript', text));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'real.key');
+    });
+
+    test('ignores usages inside block comments (typescript)', () => {
+      const text = `/* this.translate.instant('x.y') */\nthis.translate.instant('real.key')`;
+      const usages = findKeyUsages(doc('typescript', text));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'real.key');
+    });
+
+    test('does not treat // inside a string literal as a comment', () => {
+      const text = `const s = "// not a comment";\nthis.translate.instant('real.key')`;
+      const usages = findKeyUsages(doc('typescript', text));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'real.key');
+    });
+  });
+
+  suite('typescript service usage', () => {
+    test('finds translate service call', () => {
+      const usages = findKeyUsages(doc('typescript', `this.translocoService.translate('some.key')`));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'some.key');
+      assert.strictEqual(usages[0].kind, 'service');
+    });
+
+    test('finds instant service call', () => {
+      const usages = findKeyUsages(doc('typescript', `this.translate.instant('some.key')`));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'some.key');
+    });
+  });
+
+  suite('inline template usage (typescript)', () => {
+    test('finds directive inside inline template literal', () => {
+      const text = "@Component({ template: `<ng-container *transloco=\"let t; prefix: 'pfx'\">{{ t('inner') }}</ng-container>` })";
+      const usages = findKeyUsages(doc('typescript', text));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'pfx.inner');
+      assert.strictEqual(usages[0].kind, 'directive');
+    });
+
+    test('finds pipe inside inline template literal', () => {
+      const text = "@Component({ template: `<p>{{ 'a.b' | translate }}</p>` })";
+      const usages = findKeyUsages(doc('typescript', text));
+      assert.strictEqual(usages.length, 1);
+      assert.strictEqual(usages[0].key, 'a.b');
+      assert.strictEqual(usages[0].kind, 'pipe');
+    });
+
+    test('ignores template literals without transloco', () => {
+      const text = "const s = `plain template ${x}`;";
+      assert.strictEqual(findKeyUsages(doc('typescript', text)).length, 0);
+    });
+  });
+
+  suite('unsupported languages', () => {
+    test('returns no usages for unsupported language', () => {
+      assert.strictEqual(findKeyUsages(doc('json', `{ "a": "b" }`)).length, 0);
+    });
+  });
+});

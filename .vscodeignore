@@ -13,3 +13,4 @@ scripts/**
 *.vsix
 tsconfig.json
 package-lock.json
+.vscode-test.*

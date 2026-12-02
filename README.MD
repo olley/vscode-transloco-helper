@@ -2,6 +2,8 @@
 
 A VSCode extension for Transloco I18N in Angular applications.
 
+![Extension Preview](preview.png)
+
 ## Features
 
 - **Cmd+click / Ctrl+click on a key** — jumps directly to the entry for the configured default language.
@@ -31,8 +33,8 @@ Inline templates (`.ts`, `.js`)
     TranslocoModule
   ],
   template: `<ng-container *transloco="let t; prefix: 'feat-1'">
-  {{ t("messages.loading") }}
-</ng-container>`
+              {{ t("messages.loading") }}
+            </ng-container>`
 })
 ```
 
@@ -78,6 +80,11 @@ npm install
 npm run package
 code --install-extension transloco-helper-0.2.0.vsix
 ```
+
+## Tests
+
+Run unit tests with `npm test` and VS Code integration tests with `npm run test:integration`.
+The integration runner downloads VS Code if a compatible version is not already cached.
 
 ## References
 
