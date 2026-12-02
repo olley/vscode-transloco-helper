@@ -3,6 +3,8 @@
 .opencode/**
 node_modules/**
 src/**
+out/**
+scripts/**
 .gitignore
 .git/**
 **/*.map

@@ -1,10 +1,205 @@
 import * as vscode from 'vscode';
 
-
 interface CommentRange {
   start: number;
   end: number;
 }
+
+export interface KeyUsage {
+  /** Range of the key string literal (including quotes). */
+  range: vscode.Range;
+  /** Resolved dot-notation key (prefix applied for the *transloco directive). */
+  key: string;
+  kind: 'pipe' | 'directive' | 'service';
+}
+
+/**
+ * Find all Transloco key usages in a document.
+ *
+ * Supported patterns:
+ *  - Template pipe:        {{ 'some.key' | translate }}
+ *  - Transloco directive:  <ng-container *transloco="let t; prefix: 'pfx'">{{ t("inner.key") }}</ng-container>
+ *  - Service call:         this.translocoService.translate('some.key')
+ *                         this.translate.instant('some.key')
+ *  - Inline templates:     @Component({ template: `<ng-container *transloco="let t; prefix: 'pfx'">{{ t("inner.key") }}</ng-container>` })
+ */
+export function findKeyUsages(document: vscode.TextDocument): KeyUsage[] {
+  const languageId = document.languageId;
+  const text = document.getText();
+  const usages: KeyUsage[] = [];
+
+  if (languageId === 'html' || languageId === 'angular') {
+    findTemplateUsages(document, text, 0, text, usages);
+  } else if (
+    languageId === 'typescript' ||
+    languageId === 'javascript'
+  ) {
+    findServiceUsages(document, text, usages);
+    findInlineTemplateUsages(document, text, usages);
+  }
+
+  const commentRanges = findCommentRanges(languageId, text);
+  if (commentRanges.length === 0) return usages;
+  return usages.filter((u) => !isInComment(document.offsetAt(u.range.start), commentRanges));
+}
+
+function findTemplateUsages(
+  document: vscode.TextDocument,
+  text: string,
+  baseOffset: number,
+  segment: string,
+  usages: KeyUsage[],
+): void {
+  // 1) Pipe usage: 'key' | translate
+  const pipeRegex = /(['"])([^'"\n]+)\1\s*\|\s*translate\b/g;
+  let match: RegExpExecArray | null;
+  while ((match = pipeRegex.exec(segment)) !== null) {
+    const start = baseOffset + match.index;
+    const end = start + match[0].length;
+    const key = match[2];
+    addUsage(document, usages, start, end, key, 'pipe');
+  }
+
+  // 2) Directive usage: *transloco="let t; prefix: 'pfx'" ... t('inner')
+  const directiveRegex = /\*transloco=(["'])((?:(?!\1)[\s\S])*)\1/g;
+  while ((match = directiveRegex.exec(segment)) !== null) {
+    const attr = match[2];
+    const varMatch = attr.match(/let\s+([A-Za-z_$][\w$]*)/);
+    if (!varMatch) continue;
+    const varName = varMatch[1];
+    const prefixMatch = attr.match(/prefix:\s*(['"])([^'"]+)\1/);
+    const prefix = prefixMatch ? prefixMatch[2] : undefined;
+
+    // Locate the opening tag that carries the directive so we can find its
+    // matching closing tag. Nested elements (e.g. <i>) must not truncate the
+    // search for the t('...') calls.
+    const lastLt = segment.lastIndexOf('<', match.index);
+    let elementName: string | undefined;
+    if (lastLt !== -1) {
+      const openTagMatch = segment.slice(lastLt, match.index).match(/^<([A-Za-z][\w-]*)/);
+      elementName = openTagMatch ? openTagMatch[1] : undefined;
+    }
+
+    const searchStart = match.index + match[0].length;
+    const searchEnd = findDirectiveContentEnd(segment, elementName, searchStart);
+    const content = segment.slice(searchStart, searchEnd);
+
+    const callRegex = new RegExp(`\\b${varName}\\(\\s*(['"])([^'"\\n]+)\\1`, 'g');
+    let callMatch: RegExpExecArray | null;
+    while ((callMatch = callRegex.exec(content)) !== null) {
+      const absoluteStart = baseOffset + searchStart + callMatch.index;
+      const absoluteEnd = absoluteStart + callMatch[0].length;
+      const innerKey = callMatch[2];
+      const key = prefix ? `${prefix}.${innerKey}` : innerKey;
+      addUsage(document, usages, absoluteStart, absoluteEnd, key, 'directive');
+    }
+  }
+}
+
+/**
+ * Find Transloco usages inside inline templates — template literals in
+ * TypeScript/JavaScript files (e.g. @Component({ template: `...` })).
+ */
+function findInlineTemplateUsages(
+  document: vscode.TextDocument,
+  text: string,
+  usages: KeyUsage[],
+): void {
+  let i = 0;
+  const n = text.length;
+  while (i < n) {
+    const ch = text[i];
+    // Skip single/double-quoted strings (they cannot contain a template literal).
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      i++;
+      while (i < n) {
+        const c = text[i];
+        if (c === '\\') { i += 2; continue; }
+        if (c === quote) { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      const start = i + 1;
+      let j = start;
+      while (j < n) {
+        const c = text[j];
+        if (c === '\\') { j += 2; continue; }
+        if (c === '`') break;
+        j++;
+      }
+      const inner = text.slice(start, j);
+      if (inner.includes('*transloco') || /\|\s*translate\b/.test(inner)) {
+        findTemplateUsages(document, text, start, inner, usages);
+      }
+      i = j + 1;
+      continue;
+    }
+    i++;
+  }
+}
+
+function findServiceUsages(
+  document: vscode.TextDocument,
+  text: string,
+  usages: KeyUsage[],
+): void {
+  const serviceRegex = /(?:\.|\b)(?:translate|instant)\(\s*(['"])([^'"\n]+)\1/g;
+  let match: RegExpExecArray | null;
+  while ((match = serviceRegex.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const key = match[2];
+    addUsage(document, usages, start, end, key, 'service');
+  }
+}
+
+
+function addUsage(
+  document: vscode.TextDocument,
+  usages: KeyUsage[],
+  start: number,
+  end: number,
+  key: string,
+  kind: KeyUsage['kind'],
+): void {
+  usages.push({
+    range: new vscode.Range(document.positionAt(start), document.positionAt(end)),
+    key,
+    kind,
+  });
+}
+
+function findDirectiveContentEnd(
+  text: string,
+  elementName: string | undefined,
+  start: number,
+): number {
+  if (!elementName) {
+    const closingTagIndex = text.indexOf('</', start);
+    return closingTagIndex === -1 ? text.length : closingTagIndex;
+  }
+
+  const tagRegex = new RegExp(`<(/?)${elementName}(?=[\\s/>])`, 'g');
+  tagRegex.lastIndex = start;
+  let depth = 1;
+  let match: RegExpExecArray | null;
+  while ((match = tagRegex.exec(text)) !== null) {
+    if (match[1] === '/') {
+      depth--;
+      if (depth === 0) return match.index;
+      continue;
+    }
+
+    const closeBracket = text.indexOf('>', match.index);
+    const isSelfClosing = closeBracket !== -1 && text[closeBracket - 1] === '/';
+    if (!isSelfClosing) depth++;
+  }
+  return text.length;
+}
+
 
 /**
  * Return the absolute offset ranges of comments in the given document.
@@ -73,138 +268,4 @@ function isInComment(offset: number, ranges: CommentRange[]): boolean {
     if (offset >= r.start && offset < r.end) return true;
   }
   return false;
-}
-
-export interface KeyUsage {
-  /** Range of the key string literal (including quotes). */
-  range: vscode.Range;
-  /** Resolved dot-notation key (prefix applied for the *transloco directive). */
-  key: string;
-  kind: 'pipe' | 'directive' | 'service';
-}
-
-/**
- * Find all Transloco key usages in a document.
- *
- * Supported patterns:
- *  - Template pipe:        {{ 'some.key' | translate }}
- *  - Transloco directive:  <ng-container *transloco="let t; prefix: 'pfx'">{{ t("inner.key") }}</ng-container>
- *  - Service call:         this.translocoService.translate('some.key')
- *                         this.translate.instant('some.key')
- */
-export function findKeyUsages(document: vscode.TextDocument): KeyUsage[] {
-  const languageId = document.languageId;
-  const text = document.getText();
-  const usages: KeyUsage[] = [];
-
-  if (languageId === 'html' || languageId === 'angular') {
-    findTemplateUsages(document, text, usages);
-  } else if (
-    languageId === 'typescript' ||
-    languageId === 'typescriptreact' ||
-    languageId === 'javascript' ||
-    languageId === 'javascriptreact'
-  ) {
-    findServiceUsages(document, text, usages);
-  }
-
-  const commentRanges = findCommentRanges(languageId, text);
-  if (commentRanges.length === 0) return usages;
-  return usages.filter((u) => !isInComment(document.offsetAt(u.range.start), commentRanges));
-}
-
-function findTemplateUsages(
-  document: vscode.TextDocument,
-  text: string,
-  usages: KeyUsage[],
-): void {
-  // 1) Pipe usage: 'key' | translate
-  const pipeRegex = /(['"])([^'"\n]+)\1\s*\|\s*translate\b/g;
-  let match: RegExpExecArray | null;
-  while ((match = pipeRegex.exec(text)) !== null) {
-    const start = match.index;
-    const end = start + match[0].length;
-    const key = match[2];
-    const startPos = document.positionAt(start);
-    const endPos = document.positionAt(end);
-    usages.push({ range: new vscode.Range(startPos, endPos), key, kind: 'pipe' });
-  }
-
-  // 2) Directive usage: *transloco="let t; prefix: 'pfx'" ... t('inner')
-  const directiveRegex = /\*transloco=(["'])((?:(?!\1)[\s\S])*)\1/g;
-  while ((match = directiveRegex.exec(text)) !== null) {
-    const attr = match[2];
-    const varMatch = attr.match(/let\s+([A-Za-z_$][\w$]*)/);
-    if (!varMatch) continue;
-    const varName = varMatch[1];
-    const prefixMatch = attr.match(/prefix:\s*(['"])([^'"]+)\1/);
-    const prefix = prefixMatch ? prefixMatch[2] : undefined;
-
-    // Locate the opening tag that carries the directive so we can find its
-    // matching closing tag. Nested elements (e.g. <i>) must not truncate the
-    // search for the t('...') calls.
-    const before = text.substring(0, match.index);
-    const lastLt = before.lastIndexOf('<');
-    let elementName: string | undefined;
-    if (lastLt !== -1) {
-      const openTagMatch = before.slice(lastLt).match(/^<([A-Za-z][\w-]*)/);
-      elementName = openTagMatch ? openTagMatch[1] : undefined;
-    }
-
-    const searchStart = match.index + match[0].length;
-    let searchEnd = text.length;
-    if (elementName) {
-      const tagRegex = new RegExp(`<(/?)${elementName}(?=[\\s/>])`, 'g');
-      tagRegex.lastIndex = searchStart;
-      let depth = 1; // the opening tag itself
-      let tagMatch: RegExpExecArray | null;
-      while ((tagMatch = tagRegex.exec(text)) !== null) {
-        if (tagMatch[1] === '/') {
-          depth--;
-          if (depth === 0) {
-            searchEnd = tagMatch.index;
-            break;
-          }
-        } else {
-          // Ignore self-closing tags (<tag ... />).
-          const closeBracket = text.indexOf('>', tagMatch.index);
-          const isSelfClosing = closeBracket !== -1 && text[closeBracket - 1] === '/';
-          if (!isSelfClosing) depth++;
-        }
-      }
-    } else {
-      const closingTagIndex = text.indexOf('</', searchStart);
-      if (closingTagIndex !== -1) searchEnd = closingTagIndex;
-    }
-    const segment = text.substring(searchStart, searchEnd);
-
-    const callRegex = new RegExp(`\\b${varName}\\(\\s*(['"])([^'"\\n]+)\\1`, 'g');
-    let callMatch: RegExpExecArray | null;
-    while ((callMatch = callRegex.exec(segment)) !== null) {
-      const absoluteStart = searchStart + callMatch.index;
-      const absoluteEnd = absoluteStart + callMatch[0].length;
-      const innerKey = callMatch[2];
-      const key = prefix ? `${prefix}.${innerKey}` : innerKey;
-      const startPos = document.positionAt(absoluteStart);
-      const endPos = document.positionAt(absoluteEnd);
-      usages.push({ range: new vscode.Range(startPos, endPos), key, kind: 'directive' });
-    }
-  }
-}
-
-function findServiceUsages(
-  document: vscode.TextDocument,
-  text: string,
-  usages: KeyUsage[],
-): void {
-  const serviceRegex = /(?:\.|\b)(?:translate|instant)\(\s*(['"])([^'"\n]+)\1/g;
-  let match: RegExpExecArray | null;
-  while ((match = serviceRegex.exec(text)) !== null) {
-    const start = match.index;
-    const end = start + match[0].length;
-    const key = match[2];
-    const startPos = document.positionAt(start);
-    const endPos = document.positionAt(end);
-    usages.push({ range: new vscode.Range(startPos, endPos), key, kind: 'service' });
-  }
 }

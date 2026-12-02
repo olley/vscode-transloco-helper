@@ -2,15 +2,15 @@
   "name": "transloco-helper",
   "displayName": "Transloco Helper",
   "description": "Angular Transloco integration featuring translation preview, navigation and sanitization",
-  "version": "0.1.0",
-  "publisher": "local",
+  "version": "0.2.0",
+  "publisher": "Olley",
   "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/olley/vscode-transloco-helper"
   },
   "engines": {
-    "vscode": "^1.146.0"
+    "vscode": "^1.70.0"
   },
   "categories": [
     "Other"
@@ -26,14 +26,9 @@
     "onLanguage:typescript",
     "onLanguage:json"
   ],
-  "main": "./out/extension.js",
+  "main": "./dist/extension.js",
   "contributes": {
     "commands": [
-      {
-        "command": "translocoHelper.goToEntry",
-        "title": "Transloco Helper: Go to Translation Entry",
-        "category": "Transloco Helper"
-      },
       {
         "command": "translocoHelper.createMissingEntries",
         "title": "Transloco Helper: Create Missing Entries",
@@ -62,15 +57,23 @@
     }
   },
   "scripts": {
-    "vscode:prepublish": "npm run compile",
+    "vscode:prepublish": "npm run typecheck && npm run bundle && npm run notices",
+    "bundle": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --platform=node --format=cjs --sourcemap --main-fields=module,main --minify",
     "compile": "tsc -p ./",
+    "typecheck": "tsc --noEmit",
     "watch": "tsc -watch -p ./",
-    "package": "vsce package --no-dependencies"
+    "package": "vsce package --no-dependencies",
+    "notices": "node scripts/generate-notices.js"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
-    "@types/vscode": "^1.146.0",
+    "@types/vscode": "^1.70.0",
     "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "license-checker": "^25.0.1",
     "typescript": "^5.3.3"
+  },
+  "dependencies": {
+    "jsonc-parser": "^3.3.1"
   }
 }

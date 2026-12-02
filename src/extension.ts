@@ -1,3 +1,4 @@
+import { clearTimeout, setTimeout } from 'node:timers';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { TranslationStore } from './translations';
@@ -7,10 +8,11 @@ const SUPPORTED_LANGUAGE_IDS = new Set([
   'html',
   'angular',
   'typescript',
-  'typescriptreact',
   'javascript',
-  'javascriptreact',
 ]);
+const SUPPORTED_LANGUAGE_SELECTOR: vscode.DocumentSelector = [
+  ...SUPPORTED_LANGUAGE_IDS,
+].map((language) => ({ language }));
 
 let outputChannel: vscode.OutputChannel;
 let store: TranslationStore | undefined;
@@ -47,6 +49,10 @@ function log(message: string): void {
   outputChannel?.appendLine(`[${new Date().toISOString()}] ${message}`);
 }
 
+function countLabel(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 
 /**
  * If the document is a Transloco language file (a .json file directly inside
@@ -67,20 +73,24 @@ function getTranslationFile(
   return { language, filePath };
 }
 
-async function pickUsage(editor: vscode.TextEditor, usages: KeyUsage[]): Promise<KeyUsage | undefined> {
+function selectUsage(
+  editor: vscode.TextEditor,
+  usages: KeyUsage[],
+  args?: MenuArgs,
+): KeyUsage | undefined {
+  if (args) {
+    const usage = usages.find(
+      (candidate) =>
+        candidate.key === args.key &&
+        candidate.range.start.line === args.line &&
+        candidate.range.start.character === args.character,
+    );
+    if (usage) return usage;
+  }
   const atCursor = usages.find((u) => u.range.contains(editor.selection.active));
   if (atCursor) return atCursor;
   if (usages.length === 1) return usages[0];
-
-  const picked = await vscode.window.showQuickPick(
-    usages.map((u) => ({
-      label: u.key,
-      description: `line ${u.range.start.line + 1} · ${u.kind}`,
-      usage: u,
-    })),
-    { placeHolder: 'Select a translation key usage' },
-  );
-  return picked?.usage;
+  return undefined;
 }
 
 async function revealEntry(filePath: string, position: { line: number; column: number }): Promise<void> {
@@ -90,51 +100,6 @@ async function revealEntry(filePath: string, position: { line: number; column: n
     preview: false,
     selection: new vscode.Range(pos, pos),
   });
-}
-
-async function goToEntry(): Promise<void> {
-  const editor = vscode.window.activeTextEditor;
-  if (!editor) {
-    vscode.window.showWarningMessage('No active editor.');
-    return;
-  }
-
-  const usages = findKeyUsages(editor.document);
-  if (usages.length === 0) {
-    vscode.window.showWarningMessage('No Transloco key usage found in the active file.');
-    return;
-  }
-
-  const usage = await pickUsage(editor, usages);
-  if (!usage) return;
-
-  const store = getStore();
-
-  const languages = store.getLanguages();
-  if (languages.length === 0) {
-    vscode.window.showErrorMessage(
-      'No language files found. Check the translocoHelper.assetPath setting.',
-    );
-    log('No language files found. Check translocoHelper.assetPath.');
-    return;
-  }
-  const picked = await vscode.window.showQuickPick(languages, {
-    placeHolder: 'Select a language',
-    canPickMany: false,
-  });
-  if (!picked) return;
-  const language = picked;
-
-  const found = store.positionOf(language, usage.key);
-  if (!found) {
-    vscode.window.showWarningMessage(
-      `Key '${usage.key}' not found in ${language}.json`,
-    );
-    log(`Key '${usage.key}' not found in ${language}.json`);
-    return;
-  }
-
-  await revealEntry(found.filePath, found.position);
 }
 
 interface MenuArgs {
@@ -178,16 +143,7 @@ async function openLanguageMenu(args?: MenuArgs): Promise<void> {
   const usages = findKeyUsages(editor.document);
   if (usages.length === 0) return;
 
-  let usage: KeyUsage | undefined;
-  if (args) {
-    usage = usages.find(
-      (u) =>
-        u.key === args.key &&
-        u.range.start.line === args.line &&
-        u.range.start.character === args.character,
-    );
-  }
-  if (!usage) usage = await pickUsage(editor, usages);
+  const usage = selectUsage(editor, usages, args);
   if (!usage) return;
 
   const store = getStore();
@@ -222,16 +178,7 @@ async function createEntry(args?: MenuArgs): Promise<void> {
   const usages = findKeyUsages(editor.document);
   if (usages.length === 0) return;
 
-  let usage: KeyUsage | undefined;
-  if (args) {
-    usage = usages.find(
-      (u) =>
-        u.key === args.key &&
-        u.range.start.line === args.line &&
-        u.range.start.character === args.character,
-    );
-  }
-  if (!usage) usage = await pickUsage(editor, usages);
+  const usage = selectUsage(editor, usages, args);
   if (!usage) return;
 
   const store = getStore();
@@ -265,52 +212,56 @@ async function createEntry(args?: MenuArgs): Promise<void> {
 
 /** Cache for the workspace-wide used-key scan. */
 let usedKeysCache: { keys: Set<string>; promise: Promise<Set<string>> | undefined } | undefined;
+let usedKeysGeneration = 0;
 
 function invalidateUsedKeysCache(): void {
+  usedKeysGeneration++;
   usedKeysCache = undefined;
 }
 
 /**
  * Collect every Transloco key used anywhere in the workspace.
- * Results are cached and invalidated on file save/change.
+ * Results are cached and invalidated on source-file changes.
  */
 async function collectUsedKeys(): Promise<Set<string>> {
   if (usedKeysCache?.promise) return usedKeysCache.promise;
   if (usedKeysCache) return usedKeysCache.keys;
 
+  const generation = usedKeysGeneration;
   const promise = (async (): Promise<Set<string>> => {
     const used = new Set<string>();
     const files = await vscode.workspace.findFiles(
       '**/*.{html,angular,ts,tsx,js,jsx,mjs,cjs}',
       '{**/node_modules/**,**/dist/**,**/out/**,**/.angular/**,**/.next/**,**/.turbo/**,**/build/**,**/coverage/**}',
     );
-    const results = await Promise.all(
-      files.map(async (uri) => {
-        try {
-          const doc = await vscode.workspace.openTextDocument(uri);
-          const keys: string[] = [];
-          for (const usage of findKeyUsages(doc)) {
-            keys.push(usage.key);
+    const batchSize = 32;
+    for (let offset = 0; offset < files.length; offset += batchSize) {
+      if (generation !== usedKeysGeneration) return collectUsedKeys();
+      await Promise.all(
+        files.slice(offset, offset + batchSize).map(async (uri) => {
+          try {
+            const doc = await vscode.workspace.openTextDocument(uri);
+            for (const usage of findKeyUsages(doc)) {
+              used.add(usage.key);
+            }
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error);
+            throw new Error(`Failed to scan ${uri.fsPath}: ${detail}`);
           }
-          return keys;
-        } catch {
-          return [] as string[];
-        }
-      }),
-    );
-    for (const keys of results) {
-      for (const k of keys) used.add(k);
+        }),
+      );
     }
+
+    if (generation !== usedKeysGeneration) return collectUsedKeys();
+    usedKeysCache = { keys: used, promise: undefined };
     return used;
   })();
 
   usedKeysCache = { keys: new Set(), promise };
   try {
-    const keys = await promise;
-    usedKeysCache = { keys, promise: undefined };
-    return keys;
+    return await promise;
   } catch (err) {
-    usedKeysCache = undefined;
+    if (generation === usedKeysGeneration) usedKeysCache = undefined;
     throw err;
   }
 }
@@ -330,7 +281,17 @@ async function removeUnusedEntries(): Promise<void> {
     return;
   }
 
-  const usedKeys = await collectUsedKeys();
+  let usedKeys: Set<string>;
+  try {
+    usedKeys = await collectUsedKeys();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    log(`Failed to scan workspace for used translation keys: ${detail}`);
+    vscode.window.showErrorMessage(
+      'Could not scan every source file. No entries were removed. See the Transloco output for details.',
+    );
+    return;
+  }
 
   const plan: Array<{ language: string; keys: string[] }> = [];
   for (const language of languages) {
@@ -350,7 +311,7 @@ async function removeUnusedEntries(): Promise<void> {
   const total = plan.reduce((sum, p) => sum + p.keys.length, 0);
 
   const picked = await vscode.window.showWarningMessage(
-    `Remove ${total} unused ${total === 1 ? 'entry' : 'entries'} from ${plan.length} ${plan.length === 1 ? 'file' : 'files'}?`,
+    `Remove ${countLabel(total, 'unused entry', 'unused entries')} from ${countLabel(plan.length, 'file', 'files')}?`,
     { modal: true },
     'Remove',
   );
@@ -369,9 +330,10 @@ async function removeUnusedEntries(): Promise<void> {
     vscode.window.showErrorMessage(`Failed to remove entries in: ${failures.join(', ')}`);
     return;
   }
-  log(`Removed ${total} unused ${total === 1 ? 'entry' : 'entries'} across ${plan.length} ${plan.length === 1 ? 'file' : 'files'}.`);
+  const summary = `Removed ${countLabel(total, 'unused entry', 'unused entries')} across ${countLabel(plan.length, 'file', 'files')}.`;
+  log(summary);
   vscode.window.showInformationMessage(
-    `Removed ${total} unused ${total === 1 ? 'entry' : 'entries'} across ${plan.length} ${plan.length === 1 ? 'file' : 'files'}.`,
+    summary,
   );
 }
 
@@ -409,9 +371,10 @@ async function createMissingEntries(): Promise<void> {
     return;
   }
   invalidateUsedKeysCache();
-  log(`Created ${missing.length} missing ${missing.length === 1 ? 'entry' : 'entries'} in ${info.language}.json`);
+  const summary = `Created ${countLabel(missing.length, 'missing entry', 'missing entries')} in ${info.language}.json`;
+  log(summary);
   vscode.window.showInformationMessage(
-    `Created ${missing.length} missing ${missing.length === 1 ? 'entry' : 'entries'} in ${info.language}.json`,
+    summary,
   );
   jsonLensProvider?.refresh();
 }
@@ -487,7 +450,7 @@ class TranslocoJsonCodeLensProvider implements vscode.CodeLensProvider {
 
     return [
       new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), {
-        title: `+ Create ${missing.length} missing ${missing.length === 1 ? 'entry' : 'entries'} from ${defaultLanguage}.json`,
+        title: `+ Create ${countLabel(missing.length, 'missing entry', 'missing entries')} from ${defaultLanguage}.json`,
         command: 'translocoHelper.createMissingEntries',
       }),
     ];
@@ -512,7 +475,7 @@ class TranslocoCodeLensProvider implements vscode.CodeLensProvider {
 
     for (const usage of usages) {
       const translation = store.resolve(defaultLanguage, usage.key);
-      if (translation) {
+      if (translation !== undefined) {
         lenses.push(
           new vscode.CodeLens(usage.range, {
             title: `→  ${translation}`,
@@ -547,20 +510,43 @@ class TranslocoCodeLensProvider implements vscode.CodeLensProvider {
   }
 }
 
+
+class TranslocoDefinitionProvider implements vscode.DefinitionProvider {
+  provideDefinition(
+    document: vscode.TextDocument,
+    position: vscode.Position,
+  ): vscode.Location[] | undefined {
+    if (!SUPPORTED_LANGUAGE_IDS.has(document.languageId)) return undefined;
+
+    const usages = findKeyUsages(document);
+    const usage = usages.find((u) => u.range.contains(position));
+    if (!usage) return undefined;
+
+    const { defaultLanguage } = getConfig();
+    const store = getStore();
+    const found = store.positionOf(defaultLanguage, usage.key);
+    if (!found) {
+      log(`Key '${usage.key}' not found in ${defaultLanguage}.json`);
+      return undefined;
+    }
+
+    const pos = new vscode.Position(found.position.line, found.position.column);
+    return [
+      new vscode.Location(
+        vscode.Uri.file(found.filePath),
+        new vscode.Range(pos, pos),
+      ),
+    ];
+  }
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   outputChannel = vscode.window.createOutputChannel('Transloco');
   context.subscriptions.push(outputChannel);
 
   lensProvider = new TranslocoCodeLensProvider();
   const lensRegistration = vscode.languages.registerCodeLensProvider(
-    [
-      { language: 'html' },
-      { language: 'angular' },
-      { language: 'typescript' },
-      { language: 'typescriptreact' },
-      { language: 'javascript' },
-      { language: 'javascriptreact' },
-    ],
+    SUPPORTED_LANGUAGE_SELECTOR,
     lensProvider,
   );
 
@@ -570,9 +556,11 @@ export function activate(context: vscode.ExtensionContext): void {
     jsonLensProvider,
   );
 
-  const goToEntryCmd = vscode.commands.registerCommand('translocoHelper.goToEntry', () =>
-    goToEntry(),
+  const definitionRegistration = vscode.languages.registerDefinitionProvider(
+    SUPPORTED_LANGUAGE_SELECTOR,
+    new TranslocoDefinitionProvider(),
   );
+
   const openLanguageMenuCmd = vscode.commands.registerCommand(
     'translocoHelper.openLanguageMenu',
     (args?: MenuArgs) => openLanguageMenu(args),
@@ -593,16 +581,20 @@ export function activate(context: vscode.ExtensionContext): void {
   const onSave = vscode.workspace.onDidSaveTextDocument((doc) => {
     const info = getTranslationFile(doc);
     if (info) {
-      if (store) store.invalidate();
+      store = undefined;
       jsonLensProvider?.refresh();
     }
     // Any source file save may change used keys.
     invalidateUsedKeysCache();
     lensProvider?.refresh();
   });
+  const onDocumentChange = vscode.workspace.onDidChangeTextDocument(({ document }) => {
+    if (SUPPORTED_LANGUAGE_IDS.has(document.languageId)) {
+      invalidateUsedKeysCache();
+    }
+  });
   const onConfig = vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration('translocoHelper')) {
-      if (store) store.invalidate();
       store = undefined;
       invalidateUsedKeysCache();
       lensProvider?.refresh();
@@ -625,12 +617,13 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     lensRegistration,
     jsonLensRegistration,
-    goToEntryCmd,
+    definitionRegistration,
     openLanguageMenuCmd,
     createEntryCmd,
     createMissingEntriesCmd,
     removeUnusedEntriesCmd,
     onSave,
+    onDocumentChange,
     onConfig,
     onActiveEditor,
   );

@@ -87,9 +87,7 @@ export class TranslationStore {
 
   /** Resolve a dot-notation key to its translated value (string). */
   resolve(language: string, dotPath: string): string | undefined {
-    const loaded = this.load(language);
-    if (!loaded) return undefined;
-    const value = resolvePath(loaded.data, dotPath);
+    const value = this.getRawValue(language, dotPath);
     if (value === undefined || value === null) return undefined;
     if (typeof value === 'string') return value;
     return String(value);
@@ -104,9 +102,9 @@ export class TranslationStore {
     return { filePath: loaded.filePath, position };
   }
 
-  /** Drop the cache (e.g. after a file change). */
-  invalidate(): void {
-    this.cache.clear();
+  /** Helper to write JSON to file with consistent formatting. */
+  private writeJsonFile(filePath: string, data: Record<string, unknown>): void {
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
   }
 
   /**
@@ -134,22 +132,15 @@ export class TranslationStore {
     const filePath = path.join(dir, `${language}.json`);
 
     let data: Record<string, unknown> = {};
-    let fileExists = false;
     try {
       const text = fs.readFileSync(filePath, 'utf8');
-      fileExists = true;
       const parsed = parseJsonWithPositions(text);
       if (parsed.data === null || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) {
-        // Existing file is not a JSON object — refuse to overwrite it.
         return undefined;
       }
       data = parsed.data as Record<string, unknown>;
-    } catch (err) {
-      if (fileExists) {
-        // File exists but is unreadable/invalid — refuse to overwrite it.
-        return undefined;
-      }
-      // File does not exist yet — start from an empty object.
+    } catch {
+      // File doesn't exist or is unreadable — start from empty object
       data = {};
     }
 
@@ -168,7 +159,7 @@ export class TranslationStore {
     }
 
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    this.writeJsonFile(filePath, data);
     this.cache.delete(language);
     return filePath;
   }
@@ -182,11 +173,7 @@ export class TranslationStore {
     if (!loaded) return [];
     const paths: string[] = [];
     const walk = (node: unknown, path: string): void => {
-      if (node === null || typeof node !== 'object') {
-        if (path) paths.push(path);
-        return;
-      }
-      if (Array.isArray(node)) {
+      if (node === null || typeof node !== 'object' || Array.isArray(node)) {
         if (path) paths.push(path);
         return;
       }
@@ -237,7 +224,7 @@ export class TranslationStore {
     }
     pruneEmptyObjects(data);
 
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    this.writeJsonFile(filePath, data);
     this.cache.delete(language);
     return true;
   }
