@@ -28,6 +28,23 @@ export interface KeyUsage {
  *                         this.translate.instant('some.key')
  *  - Inline templates:     @Component({ template: `<ng-container *transloco="let t; prefix: 'pfx'">{{ t("inner.key") }}</ng-container>` })
  */
+/**
+ * True when a usage matches a translation key query:
+ *  - static usage: exact match, or the query is a parent of the usage key
+ *    (clicking "greeting" also matches "greeting.hello").
+ *  - dynamic usage (prefix): the query equals the literal base or falls under
+ *    the literal prefix (e.g. t("messages." + x) matches "messages.loading").
+ */
+export function usageMatchesKey(usage: KeyUsage, key: string): boolean {
+  if (usage.dynamicPrefix) {
+    const base = usage.dynamicPrefix.endsWith('.')
+      ? usage.dynamicPrefix.slice(0, -1)
+      : usage.dynamicPrefix;
+    return key === base || key.startsWith(usage.dynamicPrefix) || key.startsWith(`${base}.`);
+  }
+  return usage.key === key || usage.key.startsWith(`${key}.`);
+}
+
 export function findKeyUsages(document: vscode.TextDocument): KeyUsage[] {
   const languageId = document.languageId;
   const text = document.getText();

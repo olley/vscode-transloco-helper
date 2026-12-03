@@ -2,7 +2,7 @@
   "name": "transloco-helper",
   "displayName": "Transloco Helper",
   "description": "Angular Transloco integration featuring translation preview, navigation and sanitization",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "Olley",
   "license": "MIT",
   "repository": {

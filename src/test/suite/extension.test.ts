@@ -196,4 +196,55 @@ suite('Extension Test Suite', () => {
     assert.deepStrictEqual(readLanguage('en'), { used: 'Used' });
     assert.deepStrictEqual(readLanguage('de'), { used: 'Benutzt' });
   });
+
+  test('cmd+click on a translation key shows usages in the workspace', async () => {
+    const translationFile = writeLanguage('en', { greeting: { hello: 'Hello', bye: 'Bye' } });
+    const templateFile = writeFile('component.html', "{{ 'greeting.hello' | translate }}");
+    const serviceFile = writeFile('component.ts', "translate('greeting.bye');");
+
+    const document = await showFile(translationFile);
+    const text = document.getText();
+    const keyOffset = text.indexOf('"hello"');
+    const position = document.positionAt(keyOffset + 1); // inside the key string
+
+    const definitions = await vscode.commands.executeCommand<vscode.DefinitionLink[]>(
+      'vscode.executeDefinitionProvider', document.uri, position,
+    );
+    assert.ok(definitions && definitions.length > 0, 'Expected usages for the key');
+    const files = definitions.map((d) => d.targetUri.fsPath);
+    assert.ok(files.includes(templateFile), 'Expected the template usage');
+    assert.ok(!files.includes(serviceFile), 'Should not include unrelated usages');
+  });
+
+  test('cmd+click on a parent key shows usages of its subtree', async () => {
+    const translationFile = writeLanguage('en', { greeting: { hello: 'Hello', bye: 'Bye' } });
+    const templateFile = writeFile('component.html', "{{ 'greeting.hello' | translate }}");
+
+    const document = await showFile(translationFile);
+    const text = document.getText();
+    const keyOffset = text.indexOf('"greeting"');
+    const position = document.positionAt(keyOffset + 1);
+
+    const definitions = await vscode.commands.executeCommand<vscode.DefinitionLink[]>(
+      'vscode.executeDefinitionProvider', document.uri, position,
+    );
+    assert.ok(definitions && definitions.length > 0, 'Expected usages for the parent key');
+    const files = definitions.map((d) => d.targetUri.fsPath);
+    assert.ok(files.includes(templateFile), 'Expected the nested usage');
+  });
+
+  test('cmd+hover on a key with no usages still returns a self-link', async () => {
+    const translationFile = writeLanguage('en', { unused: 'Unused' });
+    const document = await showFile(translationFile);
+    const text = document.getText();
+    const keyOffset = text.indexOf('"unused"');
+    const position = document.positionAt(keyOffset + 1);
+
+    const definitions = await vscode.commands.executeCommand<vscode.DefinitionLink[]>(
+      'vscode.executeDefinitionProvider', document.uri, position,
+    );
+    assert.ok(definitions && definitions.length > 0, 'Expected a self-link so the key highlights on cmd+hover');
+    assert.strictEqual(definitions[0].targetUri.fsPath, translationFile);
+    assert.ok(definitions[0].originSelectionRange, 'Expected an origin selection range for the highlight');
+  });
 });

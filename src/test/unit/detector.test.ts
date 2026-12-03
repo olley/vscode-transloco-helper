@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { findKeyUsages } from '../../detector';
+import { findKeyUsages, usageMatchesKey } from '../../detector';
 
 /** Minimal TextDocument-like fake implementing the methods detector.ts uses. */
 class FakeDocument {
@@ -199,5 +199,37 @@ suite('dynamic prefix usage', () => {
   test('static usage has no dynamicPrefix', () => {
     const usages = findKeyUsages(doc('html', `{{ 'some.key' | translate }}`));
     assert.strictEqual(usages[0].dynamicPrefix, undefined);
+  });
+});
+
+suite('usageMatchesKey', () => {
+  const staticUsage = (key: string) => ({ key, kind: 'pipe' as const, range: undefined as any });
+
+  test('matches an exact static key', () => {
+    assert.strictEqual(usageMatchesKey(staticUsage('a.b'), 'a.b'), true);
+  });
+
+  test('matches a parent key query against a subtree usage', () => {
+    assert.strictEqual(usageMatchesKey(staticUsage('a.b.c'), 'a.b'), true);
+    assert.strictEqual(usageMatchesKey(staticUsage('a.b.c'), 'a'), true);
+  });
+
+  test('does not match unrelated keys', () => {
+    assert.strictEqual(usageMatchesKey(staticUsage('a.b'), 'a.c'), false);
+    assert.strictEqual(usageMatchesKey(staticUsage('a.b'), 'b'), false);
+    assert.strictEqual(usageMatchesKey(staticUsage('a.b'), 'a.b.c'), false);
+  });
+
+  test('matches dynamic prefix usages', () => {
+    const dynamic = { key: 'messages.', dynamicPrefix: 'messages.', kind: 'service' as const, range: undefined as any };
+    assert.strictEqual(usageMatchesKey(dynamic, 'messages'), true);
+    assert.strictEqual(usageMatchesKey(dynamic, 'messages.loading'), true);
+    assert.strictEqual(usageMatchesKey(dynamic, 'other.loading'), false);
+  });
+
+  test('matches dynamic prefix usages without trailing dot', () => {
+    const dynamic = { key: 'messages', dynamicPrefix: 'messages', kind: 'service' as const, range: undefined as any };
+    assert.strictEqual(usageMatchesKey(dynamic, 'messages'), true);
+    assert.strictEqual(usageMatchesKey(dynamic, 'messages.loading'), true);
   });
 });

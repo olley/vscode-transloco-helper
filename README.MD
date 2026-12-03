@@ -7,8 +7,9 @@ A VSCode extension for Transloco I18N in Angular applications.
 ## Features
 
 - **Cmd+click / Ctrl+click on a key** — jumps directly to the entry for the configured default language.
-- **Clickable translation preview** — a code lens above each key usage shows the translated string for your preferred language. Clicking it opens a quick pick of all known languages (every `.json` file in the asset folder, plus the configured default language) and jumps to the matching entry. If the entry (or the whole language file) does not exist yet, it is created on the spot — with the value copied from the default language.
-- **Missing entries hint** — when a language file is opened, an information message suggests creating the entries missing compared to the default language file (also available as a code lens at the top of the file and via the `Transloco Helper: Create Missing Entries` command). Entries are created with the default language's values.
+- **translation preview** — a code lens shows the translation in the default language and allows to jump to the matching entry in a selected language and to create missing entries on-the-fly
+- **Cmd+click / Ctrl+click on a translation entry** - display usages and allow to jump there
+- **Missing entries hint** — when a language file is opened it is compared to the default language file (also available as a code lens at the top of the file and via the `Transloco Helper: Create Missing Entries` command). New entries are created with the default language's values.
 - **Obsolete entries hint** - when a language file is opened, an information message suggests removing entries not referenced in the code. This can also be invoked via the `Transloco Helper: Remove Unused Entries` command.
 
 ## Supported usage patterns
@@ -78,7 +79,7 @@ Build the extension and install the generated `.vsix`:
 ```bash
 npm install
 npm run package
-code --install-extension transloco-helper-0.3.0.vsix
+code --install-extension transloco-helper-0.4.0.vsix
 ```
 
 ## Tests

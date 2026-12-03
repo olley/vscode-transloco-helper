@@ -2,7 +2,8 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { TranslationStore } from './translations';
-import { findKeyUsages, KeyUsage } from './detector';
+import { findKeyUsages, usageMatchesKey, KeyUsage } from './detector';
+import { keyPositionAt, lineAndCharacter, parseJsonWithPositions } from './jsonParser';
 
 const SUPPORTED_LANGUAGE_IDS = new Set([
   'html',
@@ -226,6 +227,7 @@ let usedKeysGeneration = 0;
 function invalidateUsedKeysCache(): void {
   usedKeysGeneration++;
   usedKeysCache = undefined;
+  invalidateUsageIndex();
 }
 
 /**
@@ -541,6 +543,133 @@ class TranslocoCodeLensProvider implements vscode.CodeLensProvider {
 }
 
 
+
+/**
+ * Find the translation key whose key string contains the given position in a
+ * translation language file. Returns undefined when the position is not on a key.
+ */
+function keyAtPosition(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+): { key: string; line: number; column: number; entryEndOffset?: number } | undefined {
+  const info = getTranslationFile(document);
+  if (!info) return undefined;
+  // Parse the live document (not the cached store) so the highlight tracks
+  // unsaved edits and always points at the exact occurrence under the cursor.
+  let parsed;
+  try {
+    parsed = parseJsonWithPositions(document.getText());
+  } catch {
+    return undefined;
+  }
+  const found = keyPositionAt(parsed.positions, position.line, position.character);
+  if (!found) return undefined;
+  return { key: found.key, line: found.line, column: found.column, entryEndOffset: found.entryEndOffset };
+}
+
+/**
+ * Cache for the workspace-wide usage index. The index is built lazily and
+ * invalidated on source-file changes so cmd+hover stays fast.
+ */
+interface WorkspaceUsageIndex {
+  entries: Array<{ uri: vscode.Uri; usage: KeyUsage }>;
+  promise: Promise<Array<{ uri: vscode.Uri; usage: KeyUsage }>> | undefined;
+}
+
+let usageIndexCache: WorkspaceUsageIndex | undefined;
+let usageIndexGeneration = 0;
+
+function invalidateUsageIndex(): void {
+  usageIndexGeneration++;
+  usageIndexCache = undefined;
+}
+
+async function collectWorkspaceUsages(): Promise<Array<{ uri: vscode.Uri; usage: KeyUsage }>> {
+  if (usageIndexCache?.promise) return usageIndexCache.promise;
+  if (usageIndexCache) return usageIndexCache.entries;
+
+  const generation = usageIndexGeneration;
+  const promise = (async (): Promise<Array<{ uri: vscode.Uri; usage: KeyUsage }>> => {
+    const files = await vscode.workspace.findFiles(
+      '**/*.{html,angular,ts,tsx,js,jsx,mjs,cjs}',
+      '{**/node_modules/**,**/dist/**,**/out/**,**/.angular/**,**/.next/**,**/.turbo/**,**/build/**,**/coverage/**}',
+    );
+    const entries: Array<{ uri: vscode.Uri; usage: KeyUsage }> = [];
+    for (const uri of files) {
+      if (generation !== usageIndexGeneration) return collectWorkspaceUsages();
+      let doc: vscode.TextDocument;
+      try {
+        doc = await vscode.workspace.openTextDocument(uri);
+      } catch {
+        continue;
+      }
+      for (const usage of findKeyUsages(doc)) {
+        entries.push({ uri, usage });
+      }
+    }
+    if (generation !== usageIndexGeneration) return collectWorkspaceUsages();
+    usageIndexCache = { entries, promise: undefined };
+    return entries;
+  })();
+
+  usageIndexCache = { entries: [], promise };
+  try {
+    return await promise;
+  } catch (err) {
+    if (generation === usageIndexGeneration) usageIndexCache = undefined;
+    throw err;
+  }
+}
+
+/**
+ * Collect every workspace usage of a translation key, including usages whose
+ * dynamic prefix matches the key (e.g. `t("messages." + variable)` matches
+ * "messages.loading"). A parent key also matches usages of its subtree.
+ */
+async function findUsagesOfKey(
+  key: string,
+): Promise<Array<{ uri: vscode.Uri; usage: KeyUsage }>> {
+  const all = await collectWorkspaceUsages();
+  return all.filter(({ usage }) => usageMatchesKey(usage, key));
+}
+
+class TranslocoJsonUsageProvider implements vscode.DefinitionProvider {
+  async provideDefinition(
+    document: vscode.TextDocument,
+    position: vscode.Position,
+  ): Promise<vscode.DefinitionLink[] | undefined> {
+    const found = keyAtPosition(document, position);
+    if (!found) return undefined;
+    const { key, line, column, entryEndOffset } = found;
+    const usages = await findUsagesOfKey(key);
+    // Highlight the whole entry for leafs (key through value); for non-leafs
+    // highlight just the key string (including quotes) on Ctrl/Cmd+hover.
+    let originSelectionRange: vscode.Range;
+    if (entryEndOffset !== undefined) {
+      const end = lineAndCharacter(document.getText(), entryEndOffset);
+      originSelectionRange = new vscode.Range(line, column, end.line, end.column);
+    } else {
+      originSelectionRange = new vscode.Range(line, column, line, column + key.length + 2);
+    }
+    if (usages.length === 0) {
+      // No usages: return a self-link so the key still highlights on
+      // Ctrl/Cmd+hover. Cmd+click jumps to the same location (a no-op).
+      return [
+        {
+          originSelectionRange,
+          targetUri: document.uri,
+          targetRange: originSelectionRange,
+        },
+      ];
+    }
+    return usages.map(({ uri, usage }) => ({
+      originSelectionRange,
+      targetUri: uri,
+      targetRange: usage.range,
+    }));
+  }
+}
+
 class TranslocoDefinitionProvider implements vscode.DefinitionProvider {
   provideDefinition(
     document: vscode.TextDocument,
@@ -589,6 +718,11 @@ export function activate(context: vscode.ExtensionContext): void {
   const definitionRegistration = vscode.languages.registerDefinitionProvider(
     SUPPORTED_LANGUAGE_SELECTOR,
     new TranslocoDefinitionProvider(),
+  );
+
+  const jsonUsageRegistration = vscode.languages.registerDefinitionProvider(
+    { language: 'json' },
+    new TranslocoJsonUsageProvider(),
   );
 
   const openLanguageMenuCmd = vscode.commands.registerCommand(
@@ -648,6 +782,7 @@ export function activate(context: vscode.ExtensionContext): void {
     lensRegistration,
     jsonLensRegistration,
     definitionRegistration,
+    jsonUsageRegistration,
     openLanguageMenuCmd,
     createEntryCmd,
     createMissingEntriesCmd,
@@ -659,6 +794,9 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   log('Transloco Helper extension activated.');
+  // Warm the workspace usage index in the background so cmd+hover on keys
+  // is instant. Errors are ignored; the cache is rebuilt on demand.
+  void collectWorkspaceUsages().catch(() => undefined);
   const { assetPath, defaultLanguage } = getConfig();
   log(`assetPath: ${assetPath} · defaultLanguage: ${defaultLanguage}`);
   const activeStore = getStore();
