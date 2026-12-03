@@ -233,6 +233,82 @@ suite('Extension Test Suite', () => {
     assert.ok(files.includes(templateFile), 'Expected the nested usage');
   });
 
+  test('completions inside a plain directive usage suggest file keys', async () => {
+    writeLanguage('en', { greeting: { hello: 'Hello' }, other: 'Other' });
+    const source = await showFile(writeFile('component.html',
+      `<ng-container *transloco="let t">{{ t('greeting.hello') }}</ng-container>`));
+    const text = source.getText();
+    const position = source.positionAt(text.indexOf('greeting') + 2);
+    const list = await vscode.commands.executeCommand<vscode.CompletionList>(
+      'vscode.executeCompletionItemProvider', source.uri, position,
+    );
+    const labels = (list?.items ?? []).map((item) => item.label);
+    assert.ok(labels.includes('greeting.hello'), `Expected greeting.hello in ${labels}`);
+    assert.ok(labels.includes('other'), `Expected other in ${labels}`);
+    const item = (list?.items ?? []).find((i) => i.label === 'greeting.hello');
+    assert.strictEqual(item?.insertText, 'greeting.hello');
+  });
+
+  test('completions inside a prefixed directive show full keys and insert relative keys', async () => {
+    writeLanguage('en', {
+      'b2b-account': { some: { key: 'Value' }, other: { key: 'Other' } },
+      unrelated: 'Unrelated',
+    });
+    const source = await showFile(writeFile('component.html',
+      `<ng-container *transloco="let t; prefix: 'b2b-account'">{{ t('some.key') }}</ng-container>`));
+    const text = source.getText();
+    const position = source.positionAt(text.indexOf('some.key') + 2);
+    const list = await vscode.commands.executeCommand<vscode.CompletionList>(
+      'vscode.executeCompletionItemProvider', source.uri, position,
+    );
+    const labels = (list?.items ?? []).map((item) => item.label);
+    assert.ok(labels.includes('b2b-account.some.key'), `Expected b2b-account.some.key in ${labels}`);
+    assert.ok(labels.includes('b2b-account.other.key'), `Expected b2b-account.other.key in ${labels}`);
+    assert.ok(!labels.includes('unrelated'), 'Should not suggest keys outside the directive prefix');
+    const item = (list?.items ?? []).find((i) => i.label === 'b2b-account.some.key');
+    assert.strictEqual(item?.insertText, 'some.key', 'Inserted text must not include the directive prefix');
+  });
+
+  test('completions inside a dynamic prefixed directive filter to the dynamic prefix', async () => {
+    writeLanguage('en', {
+      'b2b-account': {
+        messages: { loading: 'Loading', error: 'Error' },
+        other: 'Other',
+      },
+    });
+    const source = await showFile(writeFile('component.html',
+      `<ng-container *transloco="let t; prefix: 'b2b-account'">{{ t('messages.' + variable) }}</ng-container>`));
+    const text = source.getText();
+    const position = source.positionAt(text.indexOf('messages') + 2);
+    const list = await vscode.commands.executeCommand<vscode.CompletionList>(
+      'vscode.executeCompletionItemProvider', source.uri, position,
+    );
+    const labels = (list?.items ?? []).map((item) => item.label);
+    assert.ok(labels.includes('b2b-account.messages.loading'), `Expected b2b-account.messages.loading in ${labels}`);
+    assert.ok(labels.includes('b2b-account.messages.error'), `Expected b2b-account.messages.error in ${labels}`);
+    assert.ok(!labels.includes('b2b-account.other'), 'Should not suggest keys outside the dynamic prefix');
+    const item = (list?.items ?? []).find((i) => i.label === 'b2b-account.messages.loading');
+    assert.strictEqual(item?.insertText, 'messages.loading', 'Inserted text must not include the directive prefix');
+  });
+
+  test('completions inside an unclosed literal in a prefixed directive', async () => {
+    writeLanguage('en', {
+      'b2b-account': { some: { key: 'Value' } },
+      unrelated: 'Unrelated',
+    });
+    const source = await showFile(writeFile('component.html',
+      `<ng-container *transloco="let t; prefix: 'b2b-account'">{{ t('`));
+    const position = source.positionAt(source.getText().length);
+    const list = await vscode.commands.executeCommand<vscode.CompletionList>(
+      'vscode.executeCompletionItemProvider', source.uri, position,
+    );
+    const labels = (list?.items ?? []).map((item) => item.label);
+    assert.ok(labels.includes('b2b-account.some.key'), `Expected b2b-account.some.key in ${labels}`);
+    assert.ok(!labels.includes('unrelated'), 'Should not suggest keys outside the directive prefix');
+    const item = (list?.items ?? []).find((i) => i.label === 'b2b-account.some.key');
+    assert.strictEqual(item?.insertText, 'some.key', 'Inserted text must not include the directive prefix');
+  });
+
   test('cmd+hover on a key with no usages still returns a self-link', async () => {
     const translationFile = writeLanguage('en', { unused: 'Unused' });
     const document = await showFile(translationFile);

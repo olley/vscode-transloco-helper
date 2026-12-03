@@ -2,6 +2,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { TranslationStore } from './translations';
+import { TranslocoCompletionProvider } from './completions';
 import { findKeyUsages, usageMatchesKey, KeyUsage } from './detector';
 import { keyPositionAt, lineAndCharacter, parseJsonWithPositions } from './jsonParser';
 
@@ -551,7 +552,7 @@ class TranslocoCodeLensProvider implements vscode.CodeLensProvider {
 function keyAtPosition(
   document: vscode.TextDocument,
   position: vscode.Position,
-): { key: string; line: number; column: number; entryEndOffset?: number } | undefined {
+): { key: string; line: number; column: number; entryEndOffset?: number; lineOffsets?: number[] } | undefined {
   const info = getTranslationFile(document);
   if (!info) return undefined;
   // Parse the live document (not the cached store) so the highlight tracks
@@ -564,7 +565,13 @@ function keyAtPosition(
   }
   const found = keyPositionAt(parsed.positions, position.line, position.character);
   if (!found) return undefined;
-  return { key: found.key, line: found.line, column: found.column, entryEndOffset: found.entryEndOffset };
+  return { 
+    key: found.key, 
+    line: found.line, 
+    column: found.column, 
+    entryEndOffset: found.entryEndOffset,
+    lineOffsets: parsed.lineOffsets
+  };
 }
 
 /**
@@ -640,13 +647,13 @@ class TranslocoJsonUsageProvider implements vscode.DefinitionProvider {
   ): Promise<vscode.DefinitionLink[] | undefined> {
     const found = keyAtPosition(document, position);
     if (!found) return undefined;
-    const { key, line, column, entryEndOffset } = found;
+    const { key, line, column, entryEndOffset, lineOffsets } = found;
     const usages = await findUsagesOfKey(key);
     // Highlight the whole entry for leafs (key through value); for non-leafs
     // highlight just the key string (including quotes) on Ctrl/Cmd+hover.
     let originSelectionRange: vscode.Range;
-    if (entryEndOffset !== undefined) {
-      const end = lineAndCharacter(document.getText(), entryEndOffset);
+    if (entryEndOffset !== undefined && lineOffsets) {
+      const end = lineAndCharacter(document.getText(), entryEndOffset, lineOffsets);
       originSelectionRange = new vscode.Range(line, column, end.line, end.column);
     } else {
       originSelectionRange = new vscode.Range(line, column, line, column + key.length + 2);
@@ -715,6 +722,14 @@ export function activate(context: vscode.ExtensionContext): void {
     jsonLensProvider,
   );
 
+  const completionRegistration = vscode.languages.registerCompletionItemProvider(
+    SUPPORTED_LANGUAGE_SELECTOR,
+    new TranslocoCompletionProvider(getStore, () => getConfig().defaultLanguage),
+    '"',
+    "'",
+    '.',
+  );
+
   const definitionRegistration = vscode.languages.registerDefinitionProvider(
     SUPPORTED_LANGUAGE_SELECTOR,
     new TranslocoDefinitionProvider(),
@@ -779,6 +794,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   context.subscriptions.push(
+    completionRegistration,
     lensRegistration,
     jsonLensRegistration,
     definitionRegistration,

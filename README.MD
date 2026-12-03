@@ -1,16 +1,17 @@
 # Transloco Helper
 
-A VSCode extension for Transloco I18N in Angular applications.
+A VSCode extension that enhances developer experience when working with Transloco (the Angular internationalization framework). It provides instant translation previews, smart navigation, and automatic entry management.
 
 ![Extension Preview](preview.png)
 
 ## Features
 
-- **Cmd+click / Ctrl+click on a key** — jumps directly to the entry for the configured default language.
 - **translation preview** — a code lens shows the translation in the default language and allows to jump to the matching entry in a selected language and to create missing entries on-the-fly
+- **Cmd+click / Ctrl+click on a key** — jumps directly to the entry for the configured default language.
 - **Cmd+click / Ctrl+click on a translation entry** - display usages and allow to jump there
 - **Missing entries hint** — when a language file is opened it is compared to the default language file (also available as a code lens at the top of the file and via the `Transloco Helper: Create Missing Entries` command). New entries are created with the default language's values.
 - **Obsolete entries hint** - when a language file is opened, an information message suggests removing entries not referenced in the code. This can also be invoked via the `Transloco Helper: Remove Unused Entries` command.
+- **Autocompletion when typing translation keys** - triggered inside translation calls on `"` and `.`
 
 ## Supported usage patterns
 
@@ -79,7 +80,7 @@ Build the extension and install the generated `.vsix`:
 ```bash
 npm install
 npm run package
-code --install-extension transloco-helper-0.4.0.vsix
+code --install-extension transloco-helper-1.0.0.vsix
 ```
 
 ## Tests

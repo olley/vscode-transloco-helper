@@ -23,26 +23,39 @@ export interface JsonKeyPosition {
 export interface ParsedJson {
   data: unknown;
   positions: Map<string, JsonKeyPosition>;
+  /** Pre-computed offsets where each line starts (for O(log n) line lookups) */
+  lineOffsets: number[];
 }
 
-/** Compute the 0-based line/column of an offset by scanning the text. */
-export function lineAndCharacter(text: string, offset: number): { line: number; column: number } {
-  let line = 0;
-  let column = 0;
-  for (let i = 0; i < offset && i < text.length; i++) {
-    if (text.charCodeAt(i) === 10 /* \n */) {
-      line++;
-      column = 0;
+/** Compute the 0-based line/column of an offset by binary search on pre-computed line offsets. */
+export function lineAndCharacter(text: string, offset: number, lineOffsets: number[]): { line: number; column: number } {
+  // Binary search to find the line
+  let low = 0;
+  let high = lineOffsets.length - 1;
+  while (low < high) {
+    const mid = Math.floor((low + high + 1) / 2);
+    if (lineOffsets[mid] <= offset) {
+      low = mid;
     } else {
-      column++;
+      high = mid - 1;
     }
   }
+  const line = low;
+  const column = offset - lineOffsets[low];
   return { line, column };
 }
 
 export function parseJsonWithPositions(text: string): ParsedJson {
   const data = JSON.parse(text);
   const positions = new Map<string, JsonKeyPosition>();
+  
+  // Pre-compute line offsets for O(log n) line lookups
+  const lineOffsets: number[] = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10 /* \n */) {
+      lineOffsets.push(i + 1);
+    }
+  }
 
   const walk = (node: Node, path: string): void => {
     if (node.type === 'object') {
@@ -51,7 +64,7 @@ export function parseJsonWithPositions(text: string): ParsedJson {
         if (!keyNode || keyNode.type !== 'string') continue;
         const key = keyNode.value as string;
         const keyPath = path ? `${path}.${key}` : key;
-        const { line, column } = lineAndCharacter(text, keyNode.offset);
+        const { line, column } = lineAndCharacter(text, keyNode.offset, lineOffsets);
         const valueNode = property.children?.[1];
         const isLeaf = valueNode && valueNode.type !== 'object' && valueNode.type !== 'array';
         const entryEndOffset = isLeaf ? valueNode.offset + valueNode.length : undefined;
@@ -70,9 +83,27 @@ export function parseJsonWithPositions(text: string): ParsedJson {
   const ast = parseTree(text);
   if (ast) walk(ast, '');
 
-  return { data, positions };
+  return { data, positions, lineOffsets };
 }
-
+/**
+ * Find the position on a specific line. Returns the matching position or undefined.
+ * This is a helper to consolidate logic shared by keyAtPosition and keyPositionAt.
+ */
+function findPositionOnLine(
+  positions: Map<string, JsonKeyPosition>,
+  line: number,
+  character: number,
+): { key: string; pos: JsonKeyPosition } | undefined {
+  for (const [key, pos] of positions) {
+    if (pos.line !== line) continue;
+    const start = pos.column;
+    const end = start + key.length + 2; // key string including quotes
+    if (character >= start && character <= end) {
+      return { key, pos };
+    }
+  }
+  return undefined;
+}
 
 /**
  * Return the dot-notation key whose key string contains the given position,
@@ -84,13 +115,7 @@ export function keyAtPosition(
   line: number,
   character: number,
 ): string | undefined {
-  for (const [key, pos] of positions) {
-    if (pos.line !== line) continue;
-    const start = pos.column;
-    const end = start + key.length + 2; // key string including quotes
-    if (character >= start && character <= end) return key;
-  }
-  return undefined;
+  return findPositionOnLine(positions, line, character)?.key;
 }
 
 /**
@@ -119,13 +144,8 @@ export function keyPositionAt(
   line: number,
   character: number,
 ): { key: string; line: number; column: number; entryEndOffset?: number } | undefined {
-  for (const [key, pos] of positions) {
-    if (pos.line !== line) continue;
-    const start = pos.column;
-    const end = start + key.length + 2;
-    if (character >= start && character <= end) {
-      return { key, line: pos.line, column: pos.column, entryEndOffset: pos.entryEndOffset };
-    }
-  }
-  return undefined;
+  const result = findPositionOnLine(positions, line, character);
+  if (!result) return undefined;
+  const { key, pos } = result;
+  return { key, line: pos.line, column: pos.column, entryEndOffset: pos.entryEndOffset };
 }
